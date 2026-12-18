@@ -1,0 +1,90 @@
+name: Build Unsigned IPA
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      release_note:
+        description: '可选的发布说明'
+        required: false
+        default: 'Manual build'
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release app
+        run: |
+          xcodebuild \
+            -project AIBuilder.xcodeproj \
+            -scheme AIBuilder \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Error: .app bundle not found!"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -qry "AIBuilder-build-${{ github.run_number }}.ipa" Payload
+          cp "AIBuilder-build-${{ github.run_number }}.ipa" "AIBuilder-latest.ipa"
+          ls -lh *.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIBuilder-build-${{ github.run_number }}
+          path: build/AIBuilder-build-${{ github.run_number }}.ipa
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="build-${{ github.run_number }}-${SHORT_SHA}"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          NOTE="${{ github.event.inputs.release_note }}"
+          if [ -z "$NOTE" ]; then
+            NOTE="$COMMIT_MSG"
+          fi
+
+          gh release create "$TAG" \
+            "build/AIBuilder-build-${{ github.run_number }}.ipa" \
+            --title "Build #${{ github.run_number }} (${SHORT_SHA})" \
+            --notes "$NOTE"
+
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/AIBuilder-build-${{ github.run_number }}.ipa"
+          echo "### Build #${{ github.run_number }} IPA Ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **IPA 直链下载**：[AIBuilder-build-${{ github.run_number }}.ipa](${DOWNLOAD_URL})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Commit**：\`${SHORT_SHA}\` — ${COMMIT_MSG}" >> "$GITHUB_STEP_SUMMARY"
